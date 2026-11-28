@@ -994,7 +994,7 @@ func (m *Manager) availableAuthsForRouteModelForRequest(ctx context.Context, aut
 // unless session affinity or an across-priorities scheduler is active, in which case the selector
 // or scheduler additionally receives lower priority tiers.
 func (m *Manager) availableAuthsForSelector(ctx context.Context, selector Selector, auths []*Auth, provider, routeModel string, now time.Time, schedulerAcross bool, clientHeaders ...http.Header) (priorityAuths, selectorAuths []*Auth, err error) {
-	_, sessionAffinity := selector.(*SessionAffinitySelector)
+	affinity, sessionAffinity := selector.(*SessionAffinitySelector)
 	if UnwrapWeightedRoundRobinSelector(selector) != nil {
 		// Exclude zero-weight credentials before priority selection, just as the
 		// scheduler predicate does, including when only a lower tier has weight.
@@ -1017,6 +1017,13 @@ func (m *Manager) availableAuthsForSelector(ctx context.Context, selector Select
 		return nil, nil, errAcross
 	}
 	allAuths = cloneAuthSlice(allAuths)
+	if sessionAffinity && affinity != nil && len(affinity.funding) > 0 {
+		// The funding order reads each credential's quota state for the model
+		// it would actually be asked for, which only the manager can resolve.
+		for _, candidate := range allAuths {
+			candidate.fundingStateModel = m.selectionModelForAuth(candidate, routeModel)
+		}
+	}
 
 	if schedulerAcross {
 		priorityAuths = allAuths

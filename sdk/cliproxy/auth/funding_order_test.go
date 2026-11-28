@@ -121,8 +121,8 @@ func TestFundingClassOf(t *testing.T) {
 		{"Codex five-hour limit ended, flag still in the snapshot", withHeaders("codex", fiveHourFull), now.Add(2 * time.Hour), FundingAllowance},
 		{"Codex flag with no full window", withHeaders("codex", twoWindows("99", flagged)), now, FundingUsageCredit},
 		{"Codex flag with no full window, after the next reset", withHeaders("codex", twoWindows("99", flagged)), now.Add(2 * time.Hour), FundingAllowance},
-		{"Codex flag without any window is held briefly", withHeaders("codex", flagged), now.Add(codexLimitFlagHold - time.Minute), FundingUsageCredit},
-		{"Codex flag without any window expires", withHeaders("codex", flagged), now.Add(codexLimitFlagHold + time.Minute), FundingAllowance},
+		{"Codex flag without any window is held briefly", withHeaders("codex", flagged), now.Add(usageCreditHold - time.Minute), FundingUsageCredit},
+		{"Codex flag without any window expires", withHeaders("codex", flagged), now.Add(usageCreditHold + time.Minute), FundingAllowance},
 		{"Codex not-allowed signal without any window", withHeaders("codex", http.Header{"x-codex-allowed": {"false"}}), now, FundingUsageCredit},
 		{"Codex reset beyond a week is still trusted inside the week", farReset, now.Add(6 * 24 * time.Hour), FundingUsageCredit},
 		{"Codex reset beyond a week is bounded", farReset, now.Add(8 * 24 * time.Hour), FundingAllowance},
@@ -132,7 +132,7 @@ func TestFundingClassOf(t *testing.T) {
 		}), now, FundingAllowance},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := fundingClassOf(tc.auth, tc.at); got != tc.want {
+			if got := fundingClassOf(tc.auth, "model", tc.at); got != tc.want {
 				t.Fatalf("class = %s, want %s", got, tc.want)
 			}
 		})
@@ -167,7 +167,7 @@ func TestFundingOrderNarrow(t *testing.T) {
 		{"one class stays whole", FundingOrder{FundingAllowance}, []*Auth{credit, credit}, "credit credit "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := ids(tc.order.narrow(tc.in, now)); got != tc.want {
+			if got := ids(tc.order.narrow(tc.in, "model", now)); got != tc.want {
 				t.Fatalf("narrowed to %q, want %q", got, tc.want)
 			}
 		})
@@ -351,4 +351,41 @@ func TestFundingOrderMovesHistoryMatchedSession(t *testing.T) {
 	lab.Quota.ObserveResponseHeadersForProvider("codex", codexWeeklyHeaders(100, true, labReset), now)
 	expect("the matched session moves to allowance", "personal")
 	expect("the move is committed", "personal")
+}
+
+// A plan reset redeemed outside the proxy reaches it as a quota reset. The
+// account's last report still says exhausted, and must not keep it ranked last.
+func TestManagerResetQuotaForgetsExhaustedReading(t *testing.T) {
+	const model = "codex-reset-quota"
+	now := time.Now()
+	manager := NewManager(nil, nil, nil)
+	manager.SetSelector(fundingTestSelector(t, FundingOrder{FundingAllowance, FundingAPICredit, FundingUsageCredit}, ""))
+	manager.RegisterExecutor(schedulerTestExecutor{provider: "codex"})
+	// Both are on credits. Lab resets sooner, so it is the one in use.
+	lab := codexFundingAuth(t.Name()+"-lab", 100, true, now.Add(24*time.Hour), now)
+	personal := codexFundingAuth(t.Name()+"-personal", 100, true, now.Add(72*time.Hour), now)
+	for _, account := range []*Auth{lab, personal} {
+		account.Status = StatusActive
+		if _, err := manager.Register(WithSkipPersist(t.Context()), account); err != nil {
+			t.Fatal(err)
+		}
+		registry.GetGlobalRegistry().RegisterClient(account.ID, "codex", []*registry.ModelInfo{{ID: model}})
+		t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(account.ID) })
+	}
+	pick := func(step, want string) {
+		t.Helper()
+		got, _, err := manager.pickNext(t.Context(), "codex", model, cliproxyexecutor.Options{}, nil)
+		if err != nil || got == nil || got.ID != want {
+			t.Fatalf("%s: picked %v, error %v, want %s", step, got, err, want)
+		}
+	}
+	pick("the sooner reset is used while both draw credits", lab.ID)
+	updated, _, err := manager.ResetQuota(WithSkipPersist(t.Context()), personal.ID)
+	if err != nil || updated == nil {
+		t.Fatalf("reset = %v, error %v", updated, err)
+	}
+	if len(updated.Quota.Signals) != 0 || !updated.Quota.ObservedAt.IsZero() {
+		t.Fatalf("the reset account still carries its old report: %v", updated.Quota.Signals)
+	}
+	pick("the reset account is preferred to the one on credits", personal.ID)
 }

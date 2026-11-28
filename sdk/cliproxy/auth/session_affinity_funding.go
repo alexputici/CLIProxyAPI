@@ -19,7 +19,7 @@ import (
 // caller restrictions and tried credentials were applied to available by the
 // selection pipeline. Explicit pins and requests that continue state held by
 // the bound account keep their binding.
-func (s *SessionAffinitySelector) betterFundedAuths(opts cliproxyexecutor.Options, bound *Auth, available []*Auth, now time.Time) []*Auth {
+func (s *SessionAffinitySelector) betterFundedAuths(opts cliproxyexecutor.Options, bound *Auth, available []*Auth, model string, now time.Time) []*Auth {
 	if len(s.funding) == 0 || s.rebindOnNever || bound == nil || pinnedAuthIDFromMetadata(opts.Metadata) != "" {
 		return nil
 	}
@@ -29,8 +29,8 @@ func (s *SessionAffinitySelector) betterFundedAuths(opts cliproxyexecutor.Option
 			sameProvider = append(sameProvider, candidate)
 		}
 	}
-	better := s.funding.narrow(sameProvider, now)
-	if len(better) == 0 || s.funding.rank(fundingClassOf(better[0], now)) >= s.funding.rank(fundingClassOf(bound, now)) {
+	better := s.funding.narrow(sameProvider, model, now)
+	if len(better) == 0 || s.funding.rank(fundingClassOf(better[0], model, now)) >= s.funding.rank(fundingClassOf(bound, model, now)) {
 		return nil
 	}
 	if requestContinuesAccountState(opts.OriginalRequest) {
@@ -40,7 +40,7 @@ func (s *SessionAffinitySelector) betterFundedAuths(opts cliproxyexecutor.Option
 }
 
 func (s *SessionAffinitySelector) pickBoundWithFunding(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, available []*Auth, bound *Auth, now time.Time, reservation **weightedReservation) (*Auth, error) {
-	if better := s.betterFundedAuths(opts, bound, available, now); len(better) > 0 {
+	if better := s.betterFundedAuths(opts, bound, available, model, now); len(better) > 0 {
 		picked, errPick := s.pickWithAffinityReservation(ctx, provider, model, opts, better, nil, reservation)
 		if picked == nil && errPick == nil {
 			return nil, &Error{Code: "auth_not_found", Message: "selector returned no auth"}

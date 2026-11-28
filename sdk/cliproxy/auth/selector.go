@@ -1692,7 +1692,7 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 		if errAvailable != nil {
 			return nil, errAvailable
 		}
-		fallbackAuths := highestPriorityAuths(s.funding.narrow(unbound, now))
+		fallbackAuths := highestPriorityAuths(s.funding.narrow(unbound, model, now))
 		entry.Debugf("session-affinity: no session ID extracted, falling back to default selector | provider=%s model=%s", provider, model)
 		return s.pickWithAffinityReservation(ctx, provider, model, opts, fallbackAuths, nil, &reservation)
 	}
@@ -1703,7 +1703,7 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 	if err != nil && !s.rebindOnNever {
 		return nil, err
 	}
-	fallbackAuths := highestPriorityAuths(s.funding.narrow(available, now))
+	fallbackAuths := highestPriorityAuths(s.funding.narrow(available, model, now))
 
 	modelKey := canonicalModelKey(model)
 	cacheKey := provider + "::" + primaryID + "::" + modelKey
@@ -1904,7 +1904,7 @@ func (s *SessionAffinitySelector) pickLCP(ctx context.Context, provider, model s
 			if auth == nil || auth.ID != match.AuthID {
 				continue
 			}
-			if better := s.betterFundedAuths(opts, auth, available, now); len(better) > 0 {
+			if better := s.betterFundedAuths(opts, auth, available, model, now); len(better) > 0 {
 				// Continue through the normal matcher rebind path, preserving session lineage.
 				available = better
 				movingToBetterFunding = true
@@ -1983,7 +1983,7 @@ func (s *SessionAffinitySelector) pickLCP(ctx context.Context, provider, model s
 	if errAvailable != nil {
 		return nil, true, errAvailable
 	}
-	fallbackAuths := highestPriorityAuths(s.funding.narrow(available, now))
+	fallbackAuths := highestPriorityAuths(s.funding.narrow(available, model, now))
 	auth, errPick := s.pickWithAffinityReservation(ctx, provider, model, opts, fallbackAuths, nil, reservation)
 	if errPick != nil {
 		return nil, true, errPick

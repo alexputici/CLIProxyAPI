@@ -31,17 +31,59 @@ error ever removes it from selection, so the selector reads those headers. The
 account is `usage-credit` from the response that reports the limit until the
 exhausted window's reset time. After that it is `allowance` again.
 
-Only Codex is recognised. A Claude subscription without extra usage is
-rejected at its limit and cools down through the normal quota handling, so it
-is never a candidate while exhausted. Recognising Claude extra usage needs its
-response headers observed first.
+A Claude subscription with extra usage switched on behaves the same way. Past
+its plan allowance Anthropic answers from extra usage and marks the response:
+`anthropic-ratelimit-unified-status: rejected` together with
+`anthropic-ratelimit-unified-overage-status: allowed` or `allowed_warning`, or
+`anthropic-ratelimit-unified-overage-in-use: true`. Claude Code reads the same
+headers the same way. A Claude subscription without extra usage is refused at
+its limit and cools down through the normal quota handling, so it is never a
+candidate while exhausted.
 
-The classification comes from the account's latest response only. A limit
-flag that arrives without a window, which happens when Codex reports a window
-above 100%, is trusted for 30 minutes and then checked again with one request.
-A subscription with no quota headers yet counts as `allowance`. After a
-restart the first request to an exhausted account therefore draws credits once
-and corrects the view.
+Claude limits come in two kinds, and the class is read per requested model:
+
+- The `5h` and `7d` windows are shared by every model on the account. The
+  newest response of any model on the account is the evidence for them. A
+  shared window running out therefore reaches every model at once, and a model
+  that has been steered away learns from the other models' responses when the
+  window recovers.
+- Any other window, such as `7d_oi` for the weekly allowance included for one
+  model, belongs to the model whose response reported it. Only that model's
+  own latest response counts. One model running out does not move another
+  model's requests.
+
+The account is `usage-credit` for a model until the latest reset among the
+windows that apply to it and are reported as rejected. When a response marks
+extra usage without a rejected window, the reset of the window named by
+`representative-claim` is used, then the response's overall reset, then a hold
+of 30 minutes.
+
+Model state is kept under the model the credential is really asked for. A
+client alias or a credential prefix makes that differ from the model in the
+request, so the manager resolves it for each candidate before selection.
+
+Limits of the Claude rule:
+
+- It was written from Claude Code's handling of these headers and tested with
+  constructed responses. It had not been observed against a live account on
+  extra usage when it was written.
+- The snapshot does not record whether the response was an answer or a
+  refusal. A refusal that carries a rejected plan status with an allowed extra
+  usage status reads as extra usage. Such an account is cooling down in any
+  case, and its next answer corrects the reading.
+
+The classification comes from the latest responses only. A Codex reading that
+arrives without a window to say when it ends, which happens when Codex reports
+a window above 100%, is trusted for 30 minutes and then checked again with one
+request. A subscription with no quota headers yet counts as `allowance`. After
+a restart the first request to an exhausted account therefore draws paid usage
+once and corrects the view.
+
+A quota reset through the management API (`routing/cooldown/reset`, or the
+older `reset-quota`) also forgets what the account last reported, on the
+account and on each model. Clients call it when a plan reset was redeemed or
+usage was added outside the proxy. The account then counts as `allowance`
+until its next answer.
 
 ## Bound sessions
 
