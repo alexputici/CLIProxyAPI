@@ -79,17 +79,17 @@ func (o FundingOrder) rank(class FundingClass) int {
 	return len(o) + len(fundingClasses)
 }
 
-// narrow keeps the candidates in the best funding class present. Input order
-// is preserved, and the input is returned unchanged when ranking is disabled
-// or every candidate already shares one class.
-func (o FundingOrder) narrow(auths []*Auth, now time.Time) []*Auth {
+// narrow keeps the candidates in the best funding class present for a request
+// to model. Input order is preserved, and the input is returned unchanged when
+// ranking is disabled or every candidate already shares one class.
+func (o FundingOrder) narrow(auths []*Auth, model string, now time.Time) []*Auth {
 	if len(o) == 0 || len(auths) <= 1 {
 		return auths
 	}
 	ranks := make([]int, len(auths))
 	best, bestCount := 0, 0
 	for i, auth := range auths {
-		ranks[i] = o.rank(fundingClassOf(auth, now))
+		ranks[i] = o.rank(fundingClassOf(auth, model, now))
 		switch {
 		case bestCount == 0 || ranks[i] < best:
 			best, bestCount = ranks[i], 1
@@ -109,11 +109,11 @@ func (o FundingOrder) narrow(auths []*Auth, now time.Time) []*Auth {
 	return kept
 }
 
-// fundingClassOf reports what currently pays for requests on auth. An API key
-// is api-credit. A subscription is usage-credit only while its latest quota
-// snapshot shows it past its plan allowance. Without that evidence it is
-// allowance, and the next response corrects a stale view.
-func fundingClassOf(auth *Auth, now time.Time) FundingClass {
+// fundingClassOf reports what currently pays for requests to model on auth.
+// An API key is api-credit. A subscription is usage-credit only while its
+// latest quota snapshot shows it drawing paid usage. Without that evidence it
+// is allowance, and the next response corrects a stale view.
+func fundingClassOf(auth *Auth, model string, now time.Time) FundingClass {
 	if auth == nil {
 		return FundingAllowance
 	}
@@ -121,32 +121,53 @@ func fundingClassOf(auth *Auth, now time.Time) FundingClass {
 	case AuthKindAPIKey:
 		return FundingAPICredit
 	case AuthKindOAuth:
-		if usageCreditUntil(auth).After(now) {
+		if usageCreditUntil(auth, model).After(now) {
 			return FundingUsageCredit
 		}
 	}
 	return FundingAllowance
 }
 
-// codexLimitFlagHold is how long a limit flag is trusted when the snapshot
-// carries no window to say when the limit ends. The account is then tried
-// again, and its answer renews or clears the flag.
-const codexLimitFlagHold = 30 * time.Minute
+// usageCreditHold is how long a reading that an account draws paid usage is
+// trusted when its snapshot carries no window to say when that ends. The
+// account is then tried again, and its answer renews or clears the reading.
+const usageCreditHold = 30 * time.Minute
 
-// usageCreditUntil returns when the latest quota snapshot says a subscription
-// stops drawing usage credits, or the zero time when it says nothing of the
-// kind. The result depends only on the snapshot, so a limit that has ended
-// cannot be carried over to a later window.
+// usageCreditUntil returns when the latest quota snapshots say a subscription
+// stops drawing paid usage for model, or the zero time when they say nothing
+// of the kind. The result depends only on the snapshots, so a limit that has
+// ended cannot be carried over to a later window.
 //
-// Only Codex is recognised. A Codex account at its plan limit keeps answering
-// from its credit balance, so no error ever removes it from selection. A
-// Claude subscription without extra usage is rejected at its limit and cools
-// down through the normal quota handling.
-func usageCreditUntil(auth *Auth) time.Time {
-	if auth == nil || !strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
+// Both kinds of account keep answering past their plan allowance, so no error
+// ever removes them from selection. A Codex account answers from its credit
+// balance. A Claude subscription with extra usage switched on answers from
+// that. Without extra usage it is refused at its limit and cools down through
+// the normal quota handling.
+func usageCreditUntil(auth *Auth, model string) time.Time {
+	if auth == nil {
 		return time.Time{}
 	}
-	observed := auth.Quota.ObservedAt
+	switch strings.ToLower(strings.TrimSpace(auth.Provider)) {
+	case "codex":
+		return withinAWeek(codexCreditUntil(auth), auth.Quota.ObservedAt)
+	case "claude":
+		return claudeExtraUsageUntil(auth, model)
+	}
+	return time.Time{}
+}
+
+// withinAWeek bounds a reset time that claims more than a week from when it
+// was observed. No plan window is longer.
+func withinAWeek(until, observed time.Time) time.Time {
+	if limit := observed.Add(7 * 24 * time.Hour); !observed.IsZero() && until.After(limit) {
+		return limit
+	}
+	return until
+}
+
+// codexCreditUntil reads a Codex snapshot. Codex limits apply to the whole
+// account, so the model is not consulted.
+func codexCreditUntil(auth *Auth) time.Time {
 	var exhausted, soonest time.Time
 	for _, window := range []string{"primary", "secondary"} {
 		reset := codexWindowReset(auth, window)
@@ -166,15 +187,104 @@ func usageCreditUntil(auth *Auth) time.Time {
 		// No window is full, so the flag is trusted up to the next reset. A
 		// snapshot without windows gets a short hold from when it was seen.
 		until = soonest
-		if until.IsZero() && !observed.IsZero() {
-			until = observed.Add(codexLimitFlagHold)
+		if until.IsZero() && !auth.Quota.ObservedAt.IsZero() {
+			until = auth.Quota.ObservedAt.Add(usageCreditHold)
 		}
 	}
-	// No plan window is longer than a week. Bound a reset that claims more.
-	if limit := observed.Add(7 * 24 * time.Hour); !observed.IsZero() && until.After(limit) {
-		until = limit
+	return until
+}
+
+// claudeExtraUsageUntil reports until when a Claude subscription pays for
+// model from extra usage.
+//
+// Claude limits come in two kinds. The 5-hour and weekly windows are shared by
+// every model on the account, so the newest response of any model is the best
+// evidence for them. Other windows, such as the weekly allowance included for
+// one model, belong to the model whose response reported them, so only that
+// model's own latest response counts. Read this way, one model running out
+// does not send another model's requests elsewhere, and a model that has been
+// steered away still learns from the other models' responses when a shared
+// window recovers.
+func claudeExtraUsageUntil(auth *Auth, model string) time.Time {
+	if auth.fundingStateModel != "" {
+		model = auth.fundingStateModel
+	}
+	var own QuotaState
+	if state := existingModelState(auth, model); state != nil {
+		own = state.Quota
+	}
+	newest := auth.Quota
+	if own.ObservedAt.After(newest.ObservedAt) {
+		newest = own
+	}
+	until, _ := claudeExtraUsage(newest)
+	if _, scoped := claudeExtraUsage(own); scoped.After(until) {
+		until = scoped
 	}
 	return until
+}
+
+// claudeExtraUsage reads one Claude response. It returns until when the
+// response says requests are paid from extra usage because a shared window is
+// exhausted, and because a window of the answering model is.
+//
+// Anthropic answers such a request normally and marks it: the plan status is
+// rejected while the extra usage status is allowed, or the response says extra
+// usage is in use. Claude Code reads the same headers the same way.
+func claudeExtraUsage(quota QuotaState) (shared, scoped time.Time) {
+	signal := func(name string) string {
+		return strings.TrimSpace(quota.Signals[http.CanonicalHeaderKey("anthropic-ratelimit-unified-"+name)])
+	}
+	is := func(name string, values ...string) bool {
+		for _, value := range values {
+			if strings.EqualFold(signal(name), value) {
+				return true
+			}
+		}
+		return false
+	}
+	if !is("overage-in-use", "true") && !(is("status", "rejected") && is("overage-status", "allowed", "allowed_warning")) {
+		return time.Time{}, time.Time{}
+	}
+	keep := func(window string, reset time.Time) {
+		reset = withinAWeek(reset, quota.ObservedAt)
+		switch {
+		case window == "5h" || window == "7d":
+			if reset.After(shared) {
+				shared = reset
+			}
+		case reset.After(scoped):
+			scoped = reset
+		}
+	}
+	// The plan pays again once the last exhausted window resets.
+	for key, value := range quota.Signals {
+		if window, isWindow := claudeUnifiedWindowName(key); isWindow && strings.EqualFold(strings.TrimSpace(value), "rejected") {
+			keep(window, parseWeeklyResetTime(signal(window+"-reset")))
+		}
+	}
+	if !shared.IsZero() || !scoped.IsZero() {
+		return shared, scoped
+	}
+	// No window is marked exhausted. Use the window the response names as the
+	// binding one, then its overall reset, then a short hold from when it was
+	// seen. A reading that names no shared window stays with this model.
+	window := ""
+	if claim := strings.ToLower(signal("representative-claim")); claim != "" {
+		window = fallbackClaudeWindowForClaim(nil, claim, 0)
+	}
+	reset := time.Time{}
+	if window != "" {
+		reset = parseWeeklyResetTime(signal(window + "-reset"))
+	}
+	if reset.IsZero() {
+		reset = parseWeeklyResetTime(signal("reset"))
+	}
+	if reset.IsZero() && !quota.ObservedAt.IsZero() {
+		reset = quota.ObservedAt.Add(usageCreditHold)
+	}
+	keep(window, reset)
+	return shared, scoped
 }
 
 // codexLimitFlagged reports the account-level signals Codex sends once

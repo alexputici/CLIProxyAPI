@@ -1172,8 +1172,15 @@ func (m *Manager) ResetQuota(ctx context.Context, authID string) (*Auth, []strin
 		models = append(models, modelKey)
 		if state != nil {
 			resetModelState(state, now)
+			state.Quota.ClearObservationSignals()
 		}
 	}
+	// An operator resets quota after the account's allowance changed outside
+	// the proxy: a plan reset or added usage. What the account last reported
+	// about its limits is then out of date, and the funding order would keep
+	// ranking it by that. Forget it, so the account counts as unknown and its
+	// next answer says where it stands.
+	auth.Quota.ClearObservationSignals()
 	if clearCooldownStateForAuth(auth, now) {
 		if len(models) == 0 {
 			models = append(models, registeredModels...)

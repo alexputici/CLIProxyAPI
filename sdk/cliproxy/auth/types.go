@@ -168,6 +168,12 @@ type Auth struct {
 
 	recentRequests recentRequestRing `json:"-"`
 	indexAssigned  bool              `json:"-"`
+	// fundingStateModel is the model this credential's ModelStates are keyed by
+	// for the request being selected. A selector only knows the client's route
+	// model, which an alias or a prefix makes differ from it. The manager sets
+	// this on the copies it hands to a selector that ranks by funding, and
+	// nothing else reads it.
+	fundingStateModel string `json:"-"`
 	// fileSnapshotPath and fileSnapshotDigest bind an unversioned file-synthesized
 	// Auth snapshot to the source file path and SHA-256 byte digest it observed.
 	// Cleared when committed to a Manager so runtime clones are not treated as
