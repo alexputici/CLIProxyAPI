@@ -70,6 +70,20 @@ func TestCodexExtraModelsAreOfferedByThatCredentialOnly(t *testing.T) {
 	if providers := util.GetProviderName(extra); len(providers) != 1 || providers[0] != "codex" {
 		t.Fatalf("providers for the extra model = %v, want [codex]", providers)
 	}
+	// "auto" picks the newest model. A model one account alone may use is never that pick.
+	if chosen := util.ResolveAutoModel("auto"); chosen == extra {
+		t.Fatalf("auto resolved to the extra model %q", chosen)
+	}
+	// An exclusion on the other credential keeps the model off it even if it names the model too.
+	denied := load("denied.json", `{"type":"codex","extra_models":["`+extra+`"],"excluded_models":["`+extra+`"]}`)
+	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(denied.ID) })
+	if _, err := manager.Register(context.Background(), denied); err != nil {
+		t.Fatal(err)
+	}
+	sync(denied)
+	if offers(denied, extra) || !offers(denied, planModel) {
+		t.Fatal("an excluded extra model must not be offered, and the plan's models must stay")
+	}
 
 	// The management call that edits a sign-in file adds and removes it without a restart.
 	h := management.NewHandlerWithoutConfigFilePath(cfg, manager)
@@ -84,6 +98,15 @@ func TestCodexExtraModelsAreOfferedByThatCredentialOnly(t *testing.T) {
 		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("patch status=%d body=%s", rec.Code, rec.Body.String())
+		}
+	}
+	for _, bad := range []string{`"` + extra + `"`, `[1]`, `{"a":1}`} {
+		req := httptest.NewRequest(http.MethodPatch, "/v8/management/credentials/fields", strings.NewReader(`{"name":"enrolled.json","extra_models":`+bad+`}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code == http.StatusOK {
+			t.Fatalf("extra_models=%s was accepted, want a refusal", bad)
 		}
 	}
 	patch("enrolled.json", `null`)

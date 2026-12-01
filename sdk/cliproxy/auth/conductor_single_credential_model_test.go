@@ -10,13 +10,15 @@ import (
 )
 
 // A model that one credential alone offers is only ever sent to that
-// credential, also when it refuses the request and another credential of the
-// same provider is told to pass refusals on.
+// credential, also when it refuses the request and its own rule says to pass a
+// refusal on to the next credential: there is no next one for that model.
 func TestModelOfferedByOneCredentialIsNeverSentToAnother(t *testing.T) {
 	const only = "gpt-offered-by-one-account"
 	passOn := []internalconfig.RequestScopedErrorRule{{Status: 400, Match: []string{"flagged"}, Action: "continue"}}
+	// The other credential is preferred, so it would be called first if the model filter failed.
 	enrolled := &Auth{ID: "single-model-enrolled", Provider: "codex", Status: StatusActive,
-		Attributes: map[string]string{"priority": "10", AttributeAuthKind: AuthKindOAuth}}
+		Attributes: map[string]string{"priority": "10", AttributeAuthKind: AuthKindOAuth},
+		Metadata:   map[string]any{"request_scoped_errors": passOn}}
 	other := &Auth{ID: "single-model-other", Provider: "codex", Status: StatusActive,
 		Attributes: map[string]string{"priority": "20", AttributeAuthKind: AuthKindOAuth},
 		Metadata:   map[string]any{"request_scoped_errors": passOn}}
@@ -47,7 +49,7 @@ func TestModelOfferedByOneCredentialIsNeverSentToAnother(t *testing.T) {
 		t.Fatalf("calls = %v, want one call to the enrolled credential", calls)
 	}
 
-	// Control: a model both offer starts on the preferred credential and is passed on.
+	// Control: with the same rules, a model both offer starts on the preferred credential and is passed on.
 	calls = nil
 	_, _ = m.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-shared"}, cliproxyexecutor.Options{})
 	if len(calls) != 2 || calls[0] != other.ID+" gpt-shared" || calls[1] != enrolled.ID+" gpt-shared" {

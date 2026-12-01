@@ -1140,6 +1140,10 @@ func buildMetaConfigModels(entry *config.MetaKey) []*ModelInfo {
 // catalog, named in the "extra_models" list of its JSON file. A model that only
 // one account may use is then offered by that account alone, so a request for
 // it cannot be routed to another.
+//
+// An extra model carries no creation time. The model chosen for "auto" is the
+// newest by that time, and a model one account alone may use must be asked for
+// by name.
 func codexExtraModels(a *coreauth.Auth) []*ModelInfo {
 	if a == nil || a.Metadata == nil {
 		return nil
@@ -1161,7 +1165,11 @@ func codexExtraModels(a *coreauth.Auth) []*ModelInfo {
 			entries = append(entries, config.CodexModel{Name: name})
 		}
 	}
-	return buildConfigModels(entries, "openai", "openai", "codex")
+	models := buildConfigModels(entries, "openai", "openai", "codex")
+	for _, model := range models {
+		model.Created = 0
+	}
+	return models
 }
 
 func buildCodexConfigModels(entry *config.CodexKey) []*ModelInfo {
