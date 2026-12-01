@@ -176,6 +176,7 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 		default:
 			models = registry.GetCodexProModels()
 		}
+		models = appendDistinctModels(models, codexExtraModels(a))
 	case "kimi", "kimi-ai", "kimi.ai", "kimi.com":
 		models = registry.GetKimiModels()
 	case "xai":
@@ -1133,6 +1134,34 @@ func buildMetaConfigModels(entry *config.MetaKey) []*ModelInfo {
 		return nil
 	}
 	return buildConfigModels(entry.Models, "meta", "meta", "meta")
+}
+
+// codexExtraModels returns the models a Codex sign-in offers beyond its plan's
+// catalog, named in the "extra_models" list of its JSON file. A model that only
+// one account may use is then offered by that account alone, so a request for
+// it cannot be routed to another.
+func codexExtraModels(a *coreauth.Auth) []*ModelInfo {
+	if a == nil || a.Metadata == nil {
+		return nil
+	}
+	var names []string
+	switch typed := a.Metadata["extra_models"].(type) {
+	case []string:
+		names = typed
+	case []any:
+		for _, item := range typed {
+			if name, ok := item.(string); ok {
+				names = append(names, name)
+			}
+		}
+	}
+	entries := make([]config.CodexModel, 0, len(names))
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name != "" {
+			entries = append(entries, config.CodexModel{Name: name})
+		}
+	}
+	return buildConfigModels(entries, "openai", "openai", "codex")
 }
 
 func buildCodexConfigModels(entry *config.CodexKey) []*ModelInfo {
