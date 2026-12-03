@@ -994,7 +994,7 @@ func (m *Manager) availableAuthsForRouteModelForRequest(ctx context.Context, aut
 // unless session affinity or an across-priorities scheduler is active, in which case the selector
 // or scheduler additionally receives lower priority tiers.
 func (m *Manager) availableAuthsForSelector(ctx context.Context, selector Selector, auths []*Auth, provider, routeModel string, now time.Time, schedulerAcross bool, clientHeaders ...http.Header) (priorityAuths, selectorAuths []*Auth, err error) {
-	affinity, sessionAffinity := selector.(*SessionAffinitySelector)
+	_, sessionAffinity := selector.(*SessionAffinitySelector)
 	if UnwrapWeightedRoundRobinSelector(selector) != nil {
 		// Exclude zero-weight credentials before priority selection, just as the
 		// scheduler predicate does, including when only a lower tier has weight.
@@ -1007,6 +1007,11 @@ func (m *Manager) availableAuthsForSelector(ctx context.Context, selector Select
 			return nil, nil, err
 		}
 		priorityAuths = cloneAuthSlice(priorityAuths)
+		if selectorUsesResolvedModel(selector) {
+			for _, candidate := range priorityAuths {
+				candidate.fundingStateModel = m.selectionModelForAuth(candidate, routeModel)
+			}
+		}
 		return priorityAuths, priorityAuths, nil
 	}
 
@@ -1017,9 +1022,10 @@ func (m *Manager) availableAuthsForSelector(ctx context.Context, selector Select
 		return nil, nil, errAcross
 	}
 	allAuths = cloneAuthSlice(allAuths)
-	if sessionAffinity && affinity != nil && len(affinity.funding) > 0 {
-		// The funding order reads each credential's quota state for the model
-		// it would actually be asked for, which only the manager can resolve.
+	if selectorUsesResolvedModel(selector) {
+		// Funding order and headroom ranking read each credential's quota state
+		// for the upstream model it would actually be asked for, which only the
+		// manager can resolve.
 		for _, candidate := range allAuths {
 			candidate.fundingStateModel = m.selectionModelForAuth(candidate, routeModel)
 		}
@@ -1039,6 +1045,21 @@ func (m *Manager) availableAuthsForSelector(ctx context.Context, selector Select
 	return priorityAuths, selectorAuths, nil
 }
 
+func selectorUsesResolvedModel(selector Selector) bool {
+	if _, ok := selector.(*HeadroomFirstSelector); ok {
+		return true
+	}
+	if affinity, ok := selector.(*SessionAffinitySelector); ok && affinity != nil {
+		if len(affinity.funding) > 0 {
+			return true
+		}
+		if _, okFallback := affinity.fallback.(*HeadroomFirstSelector); okFallback {
+			return true
+		}
+	}
+	return false
+}
+
 func selectionArgForSelector(selector Selector, routeModel string) string {
 	if isBuiltInSelector(selector) {
 		return ""
@@ -1050,7 +1071,7 @@ func selectorContextForAvailableAuths(ctx context.Context, selector Selector, ro
 	ctx = withWeightedSelectorStateModel(ctx, selector, routeModel)
 	if !isBuiltInSelector(selector) {
 		switch selector.(type) {
-		case *SessionAffinitySelector, *SoonestResetFirstSelector:
+		case *SessionAffinitySelector, *SoonestResetFirstSelector, *HeadroomFirstSelector:
 		default:
 			return ctx
 		}
