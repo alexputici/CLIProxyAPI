@@ -451,3 +451,54 @@ func TestHeadroomFirstFableClassificationIsPerCredential(t *testing.T) {
 		t.Fatalf("pick = %v (%v), want b-sonnet (Tier 0 protected overflow)", got, err)
 	}
 }
+
+func TestHeadroomFirstSonnetWithShared7dOIStaysProtectedOverflowAndAllowedRecovers(t *testing.T) {
+	now := time.Now()
+	reset7d := unixStr(now.Add(72 * time.Hour))
+
+	// Credential a has 100% 7d_oi recorded directly under the claude-sonnet-5-5
+	// model state (mirroring MarkResult copying response headers to model state).
+	// Sonnet must classify as Tier 0 (protected overflow), NOT exhausted.
+	a := claudeAuthWithQuota("a-sonnet-overflow", now, map[string]string{
+		"Anthropic-Ratelimit-Unified-7d-Utilization": "0.50",
+		"Anthropic-Ratelimit-Unified-7d-Reset":       reset7d,
+	}, map[string]map[string]string{
+		"claude-sonnet-5-5": {
+			"Anthropic-Ratelimit-Unified-7d_oi-Utilization": "1.0",
+			"Anthropic-Ratelimit-Unified-7d_oi-Reset":       reset7d,
+		},
+	})
+	b := claudeAuthWithQuota("b-comfy", now, map[string]string{
+		"Anthropic-Ratelimit-Unified-7d-Utilization": "0.20",
+		"Anthropic-Ratelimit-Unified-7d-Reset":       reset7d,
+	}, nil)
+
+	selector := &HeadroomFirstSelector{}
+	got, err := selector.Pick(t.Context(), "claude", "claude-sonnet-5-5", cliproxyexecutor.Options{}, []*Auth{a, b})
+	if err != nil || got.ID != "a-sonnet-overflow" {
+		t.Fatalf("sonnet pick = %v (%v), want a-sonnet-overflow", got, err)
+	}
+
+	// A newer allowed response without a utilization header must supersede an
+	// older rejected reading retained under another model state.
+	recovered := claudeAuthWithQuota("c-recovered", now, map[string]string{
+		"Anthropic-Ratelimit-Unified-7d-Status": "allowed",
+		"Anthropic-Ratelimit-Unified-7d-Reset":  reset7d,
+	}, nil)
+	staleRejected := &ModelState{}
+	staleRejected.Quota.ObserveResponseHeadersForProvider("claude", http.Header{
+		"Anthropic-Ratelimit-Unified-7d-Status":      {"rejected"},
+		"Anthropic-Ratelimit-Unified-7d-Utilization": {"1.0"},
+		"Anthropic-Ratelimit-Unified-7d-Reset":       {reset7d},
+	}, now.Add(-10*time.Minute))
+	recovered.ModelStates = map[string]*ModelState{"claude-opus-5-5": staleRejected}
+
+	tight := claudeAuthWithQuota("d-tight", now, map[string]string{
+		"Anthropic-Ratelimit-Unified-7d-Utilization": "0.95",
+		"Anthropic-Ratelimit-Unified-7d-Reset":       reset7d,
+	}, nil)
+	gotRec, err := selector.Pick(t.Context(), "claude", "claude-fable-5-2", cliproxyexecutor.Options{}, []*Auth{recovered, tight})
+	if err != nil || gotRec.ID != "c-recovered" {
+		t.Fatalf("recovered pick = %v (%v), want c-recovered", gotRec, err)
+	}
+}

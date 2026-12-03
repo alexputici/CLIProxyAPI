@@ -136,16 +136,8 @@ func candidateHeadroomTier(auth *Auth, model string, now time.Time) headroomTier
 	}
 }
 
-func isClaudeOverageIncludedForAuth(auth *Auth, stateModel string, now time.Time) bool {
-	if strings.Contains(strings.ToLower(canonicalModelLookupKey(stateModel)), "fable") {
-		return true
-	}
-	if state := existingModelState(auth, stateModel); state != nil {
-		if _, ok := activeClaudeWindow(state.Quota, "7d_oi", now); ok {
-			return true
-		}
-	}
-	return false
+func isClaudeFableModel(stateModel string) bool {
+	return strings.Contains(strings.ToLower(canonicalModelLookupKey(stateModel)), "fable")
 }
 
 type claudeWindowReading struct {
@@ -168,6 +160,7 @@ func activeClaudeWindow(quota QuotaState, window string, now time.Time) (claudeW
 	}
 	status := strings.ToLower(strings.TrimSpace(quota.Signals[claudeUnifiedWindowHeader(window, "status")]))
 	rejected := status == "rejected"
+	allowed := isAllowedClaudeWindowStatus(status)
 	rawUtil := strings.TrimSpace(quota.Signals[claudeUnifiedWindowHeader(window, "utilization")])
 	var util float64
 	hasUtil := false
@@ -177,7 +170,7 @@ func activeClaudeWindow(quota QuotaState, window string, now time.Time) (claudeW
 			hasUtil = true
 		}
 	}
-	if !rejected && !hasUtil {
+	if !rejected && !allowed && !hasUtil {
 		return claudeWindowReading{}, false
 	}
 	return claudeWindowReading{
@@ -261,7 +254,7 @@ func claudeHeadroomTier(auth *Auth, model string, now time.Time) headroomTier {
 	if auth.fundingStateModel != "" {
 		stateModel = auth.fundingStateModel
 	}
-	fableModel := isClaudeOverageIncludedForAuth(auth, stateModel, now)
+	fableModel := isClaudeFableModel(stateModel)
 	if state := existingModelState(auth, stateModel); state != nil {
 		for key := range state.Quota.Signals {
 			window, ok := claudeScopedWindowFromKey(key)
