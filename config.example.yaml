@@ -180,7 +180,11 @@ access:
 
 # Routing strategy for selecting credentials when multiple match.
 routing:
-  strategy: "round-robin" # round-robin (default), weighted-round-robin, fill-first, soonest-reset-first
+  strategy: "round-robin" # round-robin (default), weighted-round-robin, fill-first, soonest-reset-first, headroom-first
+  # headroom-first steers new Claude/Codex OAuth sessions away from accounts nearing
+  # 5h (>=80%) or weekly/model-cap (>=90%) limits, protects Fable headroom by preferring
+  # Fable-exhausted accounts for Opus/Sonnet/Haiku, and rotates round-robin within the
+  # best headroom tier. Existing session-affinity bindings stay untouched.
   # soonest-reset-first prefers the earliest observed upcoming weekly reset for Claude/Codex OAuth.
   # Priority and cooldown eligibility still apply. Unknown OAuth accounts rotate through one probe
   # every eight fresh selections; equal resets or no known resets use round-robin.

@@ -83,6 +83,8 @@ func normalizedRoutingRuntimeState(cfg *config.Config) routingRuntimeState {
 		state.strategy = "fill-first"
 	case "soonest-reset-first":
 		state.strategy = "soonest-reset-first"
+	case "headroom-first":
+		state.strategy = "headroom-first"
 	}
 	state.sessionAffinity = cfg.Routing.SessionAffinity
 	if ttl := strings.TrimSpace(cfg.Routing.SessionAffinityTTL); ttl != "" {
@@ -140,6 +142,8 @@ func newRoutingSelectorWithExisting(state routingRuntimeState, existing coreauth
 		selector = &coreauth.FillFirstSelector{}
 	case "soonest-reset-first":
 		selector = &coreauth.SoonestResetFirstSelector{}
+	case "headroom-first":
+		selector = &coreauth.HeadroomFirstSelector{}
 	default:
 		selector = &coreauth.RoundRobinSelector{}
 	}
