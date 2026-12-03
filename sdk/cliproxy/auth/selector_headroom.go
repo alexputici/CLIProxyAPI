@@ -149,6 +149,9 @@ func isClaudeOverageIncludedModel(model string, candidates []*Auth, now time.Tim
 		stateModel := model
 		if candidate.fundingStateModel != "" {
 			stateModel = candidate.fundingStateModel
+			if strings.Contains(strings.ToLower(canonicalModelLookupKey(stateModel)), "fable") {
+				return true
+			}
 		}
 		if state := existingModelState(candidate, stateModel); state != nil {
 			if _, ok := activeClaudeWindow(state.Quota, "7d_oi", now); ok {
@@ -266,6 +269,8 @@ func claudeHeadroomTier(auth *Auth, model string, fableModel bool, now time.Time
 	}
 
 	// Check any model-scoped 7d_* caps on the requested model's own state.
+	// Skip 7d_oi here because the shared Fable cap is classified once below
+	// using the freshest observation across Fable model versions.
 	stateModel := model
 	if auth.fundingStateModel != "" {
 		stateModel = auth.fundingStateModel
@@ -273,10 +278,7 @@ func claudeHeadroomTier(auth *Auth, model string, fableModel bool, now time.Time
 	if state := existingModelState(auth, stateModel); state != nil {
 		for key := range state.Quota.Signals {
 			window, ok := claudeScopedWindowFromKey(key)
-			if !ok || window == "5h" || window == "7d" {
-				continue
-			}
-			if window == "7d_oi" && !fableModel {
+			if !ok || window == "5h" || window == "7d" || window == "7d_oi" {
 				continue
 			}
 			if scoped, active := activeClaudeWindow(state.Quota, window, now); active {

@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
 
@@ -299,5 +301,116 @@ func TestHeadroomFirstCodexWindowsAndExpiry(t *testing.T) {
 	gotRec, err := selector.Pick(t.Context(), "codex", "gpt-6.1-sol", cliproxyexecutor.Options{}, []*Auth{shortTight, recovered})
 	if err != nil || gotRec.ID != "c-recovered" {
 		t.Fatalf("codex recovered pick = %v (%v), want c-recovered", gotRec, err)
+	}
+}
+
+func TestHeadroomFirstNewerSharedFableReadingSupersedesOlderModelReading(t *testing.T) {
+	now := time.Now()
+	reset7d := unixStr(now.Add(72 * time.Hour))
+
+	// Account a has an older 95% 7d_oi reading under claude-fable-5-1, but a
+	// newer 20% 7d_oi reading under claude-fable-5-2 (e.g. after a plan upgrade).
+	a := claudeAuthWithQuota("a", now, map[string]string{
+		"Anthropic-Ratelimit-Unified-7d-Utilization": "0.10",
+		"Anthropic-Ratelimit-Unified-7d-Reset":       reset7d,
+	}, nil)
+	oldState := &ModelState{}
+	oldState.Quota.ObserveResponseHeadersForProvider("claude", http.Header{
+		"Anthropic-Ratelimit-Unified-7d_oi-Utilization": {"0.95"},
+		"Anthropic-Ratelimit-Unified-7d_oi-Reset":       {reset7d},
+	}, now.Add(-10*time.Minute))
+	newState := &ModelState{}
+	newState.Quota.ObserveResponseHeadersForProvider("claude", http.Header{
+		"Anthropic-Ratelimit-Unified-7d_oi-Utilization": {"0.20"},
+		"Anthropic-Ratelimit-Unified-7d_oi-Reset":       {reset7d},
+	}, now)
+	a.ModelStates = map[string]*ModelState{
+		"claude-fable-5-1": oldState,
+		"claude-fable-5-2": newState,
+	}
+
+	b := claudeAuthWithQuota("b", now, map[string]string{
+		"Anthropic-Ratelimit-Unified-7d-Utilization": "0.95",
+		"Anthropic-Ratelimit-Unified-7d-Reset":       reset7d,
+	}, map[string]map[string]string{
+		"claude-fable-5-1": {
+			"Anthropic-Ratelimit-Unified-7d_oi-Utilization": "0.95",
+			"Anthropic-Ratelimit-Unified-7d_oi-Reset":       reset7d,
+		},
+	})
+
+	selector := &HeadroomFirstSelector{}
+	got, err := selector.Pick(t.Context(), "claude", "claude-fable-5-1", cliproxyexecutor.Options{}, []*Auth{a, b})
+	if err != nil || got.ID != "a" {
+		t.Fatalf("pick = %v (%v), want a (newer 20%% 7d_oi must not be overridden by older 95%%)", got, err)
+	}
+}
+
+func TestHeadroomFirstManagerPreservesResolvedModel(t *testing.T) {
+	for _, affinity := range []bool{false, true} {
+		t.Run(strconv.FormatBool(affinity), func(t *testing.T) {
+			var selector Selector = &HeadroomFirstSelector{}
+			if affinity {
+				// Deliberately leave funding-order unset to verify resolved model
+				// propagation works independently of funding-order.
+				sticky := NewSessionAffinitySelector(selector)
+				t.Cleanup(sticky.Stop)
+				selector = sticky
+			}
+			manager := NewManager(nil, selector, nil)
+			executor := &selectedCapabilityCaptureExecutor{provider: "claude"}
+			manager.RegisterExecutor(executor)
+			manager.SetOAuthModelAlias(map[string][]internalconfig.OAuthModelAlias{
+				"claude": {{Name: "claude-fable-5-2", Alias: "smart", Fork: true}},
+			})
+			now := time.Now()
+			reset7d := unixStr(now.Add(72 * time.Hour))
+
+			// a is tight (95% Fable under upstream model claude-fable-5-2).
+			a := claudeAuthWithQuota("headroom-alias-a", now, map[string]string{
+				"Anthropic-Ratelimit-Unified-7d-Utilization": "0.48",
+				"Anthropic-Ratelimit-Unified-7d-Reset":       reset7d,
+			}, map[string]map[string]string{
+				"claude-fable-5-2": {
+					"Anthropic-Ratelimit-Unified-7d_oi-Utilization": "0.95",
+					"Anthropic-Ratelimit-Unified-7d_oi-Reset":       reset7d,
+				},
+			})
+			// b is comfortable (20% Fable under upstream model claude-fable-5-2),
+			// and carries a stale cooldown under the alias name "smart" which
+			// must not be rechecked by the selector.
+			b := claudeAuthWithQuota("headroom-alias-b", now, map[string]string{
+				"Anthropic-Ratelimit-Unified-7d-Utilization": "0.10",
+				"Anthropic-Ratelimit-Unified-7d-Reset":       reset7d,
+			}, map[string]map[string]string{
+				"claude-fable-5-2": {
+					"Anthropic-Ratelimit-Unified-7d_oi-Utilization": "0.20",
+					"Anthropic-Ratelimit-Unified-7d_oi-Reset":       reset7d,
+				},
+			})
+			b.ModelStates["smart"] = &ModelState{
+				Unavailable: true, NextRetryAfter: now.Add(time.Hour), Quota: QuotaState{Exceeded: true},
+			}
+
+			for _, auth := range []*Auth{a, b} {
+				if _, errRegister := manager.Register(t.Context(), auth); errRegister != nil {
+					t.Fatal(errRegister)
+				}
+				registry.GetGlobalRegistry().RegisterClient(auth.ID, "claude", []*registry.ModelInfo{{ID: "smart"}, {ID: "claude-fable-5-2"}})
+				t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(auth.ID) })
+			}
+
+			got, errPick := manager.SelectAuth(t.Context(), "claude", "smart", cliproxyexecutor.Options{})
+			if errPick != nil || got == nil || got.ID != b.ID {
+				t.Fatalf("manager pick=%v error=%v, want %s", got, errPick, b.ID)
+			}
+			_, errExecute := manager.Execute(t.Context(), []string{"claude"}, cliproxyexecutor.Request{Model: "smart"}, cliproxyexecutor.Options{})
+			if errExecute != nil {
+				t.Fatal(errExecute)
+			}
+			if len(executor.requests) != 1 || executor.requests[0].Model != "claude-fable-5-2" {
+				t.Fatalf("upstream requests = %v, want claude-fable-5-2", executor.requests)
+			}
+		})
 	}
 }
