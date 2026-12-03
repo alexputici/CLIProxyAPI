@@ -414,3 +414,40 @@ func TestHeadroomFirstManagerPreservesResolvedModel(t *testing.T) {
 		})
 	}
 }
+
+func TestHeadroomFirstFableClassificationIsPerCredential(t *testing.T) {
+	now := time.Now()
+	reset7d := unixStr(now.Add(72 * time.Hour))
+
+	// Credential a resolves the route to Fable (comfortable, Tier 1).
+	a := claudeAuthWithQuota("a-fable", now, map[string]string{
+		"Anthropic-Ratelimit-Unified-7d-Utilization": "0.20",
+		"Anthropic-Ratelimit-Unified-7d-Reset":       reset7d,
+	}, map[string]map[string]string{
+		"claude-fable-5-2": {
+			"Anthropic-Ratelimit-Unified-7d_oi-Utilization": "0.20",
+			"Anthropic-Ratelimit-Unified-7d_oi-Reset":       reset7d,
+		},
+	})
+	a.fundingStateModel = "claude-fable-5-2"
+
+	// Credential b resolves the same route to Sonnet (50% 7d, 100% Fable -> Tier 0
+	// protected overflow). Neither credential a's Fable mapping nor a public alias
+	// containing "fable" may misclassify b as Fable.
+	b := claudeAuthWithQuota("b-sonnet", now, map[string]string{
+		"Anthropic-Ratelimit-Unified-7d-Utilization": "0.50",
+		"Anthropic-Ratelimit-Unified-7d-Reset":       reset7d,
+	}, map[string]map[string]string{
+		"claude-fable-5-2": {
+			"Anthropic-Ratelimit-Unified-7d_oi-Utilization": "1.0",
+			"Anthropic-Ratelimit-Unified-7d_oi-Reset":       reset7d,
+		},
+	})
+	b.fundingStateModel = "claude-sonnet-5-5"
+
+	selector := &HeadroomFirstSelector{}
+	got, err := selector.Pick(t.Context(), "claude", "fable-routed-alias", cliproxyexecutor.Options{}, []*Auth{a, b})
+	if err != nil || got.ID != "b-sonnet" {
+		t.Fatalf("pick = %v (%v), want b-sonnet (Tier 0 protected overflow)", got, err)
+	}
+}

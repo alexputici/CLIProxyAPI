@@ -88,12 +88,10 @@ func (s *HeadroomFirstSelector) Pick(ctx context.Context, provider, model string
 	}
 	available = preferCodexWebsocketAuths(ctx, transportProvider, available)
 
-	fableModel := isClaudeOverageIncludedModel(model, available, now)
-
 	bestTier := headroomTierExhausted + 1
 	preferred := make([]*Auth, 0, len(available))
 	for _, candidate := range available {
-		tier := candidateHeadroomTier(candidate, model, fableModel, now)
+		tier := candidateHeadroomTier(candidate, model, now)
 		if tier < bestTier {
 			bestTier = tier
 			preferred = preferred[:0]
@@ -124,13 +122,13 @@ func (s *HeadroomFirstSelector) Pick(ctx context.Context, provider, model string
 	return picked, nil
 }
 
-func candidateHeadroomTier(auth *Auth, model string, fableModel bool, now time.Time) headroomTier {
+func candidateHeadroomTier(auth *Auth, model string, now time.Time) headroomTier {
 	if auth == nil || auth.AuthKind() != AuthKindOAuth {
 		return headroomTierComfortable
 	}
 	switch strings.ToLower(strings.TrimSpace(auth.Provider)) {
 	case "claude":
-		return claudeHeadroomTier(auth, model, fableModel, now)
+		return claudeHeadroomTier(auth, model, now)
 	case "codex":
 		return codexHeadroomTier(auth, now)
 	default:
@@ -138,25 +136,13 @@ func candidateHeadroomTier(auth *Auth, model string, fableModel bool, now time.T
 	}
 }
 
-func isClaudeOverageIncludedModel(model string, candidates []*Auth, now time.Time) bool {
-	if strings.Contains(strings.ToLower(canonicalModelLookupKey(model)), "fable") {
+func isClaudeOverageIncludedForAuth(auth *Auth, stateModel string, now time.Time) bool {
+	if strings.Contains(strings.ToLower(canonicalModelLookupKey(stateModel)), "fable") {
 		return true
 	}
-	for _, candidate := range candidates {
-		if candidate == nil || !strings.EqualFold(strings.TrimSpace(candidate.Provider), "claude") {
-			continue
-		}
-		stateModel := model
-		if candidate.fundingStateModel != "" {
-			stateModel = candidate.fundingStateModel
-			if strings.Contains(strings.ToLower(canonicalModelLookupKey(stateModel)), "fable") {
-				return true
-			}
-		}
-		if state := existingModelState(candidate, stateModel); state != nil {
-			if _, ok := activeClaudeWindow(state.Quota, "7d_oi", now); ok {
-				return true
-			}
+	if state := existingModelState(auth, stateModel); state != nil {
+		if _, ok := activeClaudeWindow(state.Quota, "7d_oi", now); ok {
+			return true
 		}
 	}
 	return false
@@ -253,7 +239,7 @@ func classifyReading(reading claudeWindowReading, threshold float64) headroomTie
 	return headroomTierComfortable
 }
 
-func claudeHeadroomTier(auth *Auth, model string, fableModel bool, now time.Time) headroomTier {
+func claudeHeadroomTier(auth *Auth, model string, now time.Time) headroomTier {
 	tier := headroomTierComfortable
 	raise := func(next headroomTier) {
 		if next > tier {
@@ -275,6 +261,7 @@ func claudeHeadroomTier(auth *Auth, model string, fableModel bool, now time.Time
 	if auth.fundingStateModel != "" {
 		stateModel = auth.fundingStateModel
 	}
+	fableModel := isClaudeOverageIncludedForAuth(auth, stateModel, now)
 	if state := existingModelState(auth, stateModel); state != nil {
 		for key := range state.Quota.Signals {
 			window, ok := claudeScopedWindowFromKey(key)
